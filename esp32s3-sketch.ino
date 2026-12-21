@@ -20,6 +20,10 @@
 #define HYDRO_AP_STA_MODE 1
 static const char *LOCAL_TZ = "UTC-8";
 static const char *FW_VERSION = "SmartHydro Pro S3 Refactor 1.0.0";
+static const char *BOOT_AP_SSID = "SmartHydro-Local";
+static const char *BOOT_AP_PASS = "JCOVbeIpcu9PlZx5zKC2IIUT";
+static const char *BOOT_ADMIN_USER = "admin";
+static const char *BOOT_ADMIN_PASS = "17vFWR90KElWhU74HcYkoxnrVXt4fhIn";
 // --------------------------------- Pin map ---------------------------------
 static constexpr uint8_t PIN_I2C_SDA = 8;
 static constexpr uint8_t PIN_I2C_SCL = 9;
@@ -44,7 +48,6 @@ static constexpr uint8_t LCD_ADDR_CANDIDATES[] = {0x27, 0x3F};
 static constexpr uint8_t RELAY_ON_LEVEL  = LOW;
 static constexpr uint8_t RELAY_OFF_LEVEL = HIGH;
 static constexpr uint32_t SENSOR_MAX_AGE_MS = 7000;
-static constexpr uint32_t STATUS_LOG_MS = 15000;
 static constexpr uint32_t AUTO_TEST_BOOT_DELAY_MS = 30000;
 static constexpr uint32_t MAX_VOICE_FILE_BYTES = 700UL * 1024UL;
 static constexpr uint8_t MAX_BATCHES = 16;
@@ -235,7 +238,6 @@ uint32_t autoDoseLockUntilMs = 0;
 uint32_t reservoirCycleStartMs = 0;
 uint32_t lastSensorReadMs = 0;
 uint32_t lastLcdUpdateMs = 0;
-uint32_t lastStatusLogMs = 0;
 uint32_t lastCropCheckMs = 0;
 uint32_t lastWifiRetryMs = 0;
 uint32_t wifiRestartAtMs = 0;
@@ -391,7 +393,6 @@ static void latchEmergencyStop() {
       ? "Emergency stop: all relays OFF; latch saved across restart. Inspect equipment, then clear stop."
       : "Emergency stop: all relays OFF. WARNING: latch could not be saved; a reboot may clear it.";
   lastAction = "Emergency stop activated";
-  Serial.println(lastAlert);
   stopAudioAndClearQueue();
 }
 static bool clearEmergencyStop(String &message) {
@@ -442,7 +443,6 @@ static void recoverI2CBusIfStuck() {
     delayMicroseconds(5);
     pinMode(PIN_I2C_SDA, INPUT_PULLUP);
     pinMode(PIN_I2C_SCL, INPUT_PULLUP);
-    Serial.println(F("[I2C] Bus recovery pulses executed."));
   }
 }
 static bool adsReadRaw(uint8_t address, uint8_t channel, int16_t &raw) {
@@ -666,15 +666,11 @@ static String wallClockText() {
 // -------------------------- Preferences / config ----------------------------
 static void makeFirstBootSecrets() {
   uint64_t mac = ESP.getEfuseMac();
-  uint32_t salt1 = esp_random();
-  uint32_t salt2 = esp_random();
   snprintf(cfg.deviceId, sizeof(cfg.deviceId), "HS_%06lX", (unsigned long)(mac & 0xFFFFFFULL));
-  snprintf(cfg.apSsid, sizeof(cfg.apSsid), "SmartHydro-%04lX", (unsigned long)(mac & 0xFFFFULL));
-  snprintf(cfg.apPass, sizeof(cfg.apPass), "SH-%06lX-%08lX-%08lX",
-           (unsigned long)(mac & 0xFFFFFFULL), (unsigned long)salt1, (unsigned long)salt2);
-  copyText(cfg.adminUser, sizeof(cfg.adminUser), "admin");
-  snprintf(cfg.adminPass, sizeof(cfg.adminPass), "Hydro-%06lX-%08lX-%08lX",
-           (unsigned long)((mac >> 8) & 0xFFFFFFULL), (unsigned long)salt1, (unsigned long)salt2);
+  copyText(cfg.apSsid, sizeof(cfg.apSsid), BOOT_AP_SSID);
+  copyText(cfg.apPass, sizeof(cfg.apPass), BOOT_AP_PASS);
+  copyText(cfg.adminUser, sizeof(cfg.adminUser), BOOT_ADMIN_USER);
+  copyText(cfg.adminPass, sizeof(cfg.adminPass), BOOT_ADMIN_PASS);
 }
 static void loadDefaultConfig() {
   memset(&cfg, 0, sizeof(cfg));
@@ -986,7 +982,6 @@ static void checkCropMilestones() {
       String msg = String("Batch ") + batches[i].code + " reached Day 14: transplant milestone.";
       lastAlert = msg;
       lastAction = msg;
-      Serial.println(msg);
       queueVoice("transplant");
     }
     if (age >= 30 && !batches[i].harvestNotified) {
@@ -995,7 +990,6 @@ static void checkCropMilestones() {
       String msg = String("Batch ") + batches[i].code + " entered the Day 30–35 harvest window.";
       lastAlert = msg;
       lastAction = msg;
-      Serial.println(msg);
       queueVoice("harvest");
     }
   }
@@ -1315,7 +1309,6 @@ static const char *stageText(Stage s) {
 static void notifyEvent(const String &message, const char *voiceSlot = nullptr) {
   lastAlert = message;
   lastAction = message;
-  Serial.println(message);
   if (voiceSlot && voiceSlot[0]) queueVoice(voiceSlot);
 }
 static void enterTimedStage(Stage nextStage, uint32_t durationMs) {
@@ -2462,7 +2455,6 @@ static void startWebServer() {
     sendMessage(404, false, "Not found.");
   });
   web.begin();
-  Serial.println(F("[WEB] Protected local dashboard started on port 80."));
 }
 static void startWiFi() {
   WiFi.persistent(false);
@@ -2472,16 +2464,13 @@ static void startWiFi() {
 #else
   WiFi.mode(WIFI_AP);
 #endif
-  bool apOk = WiFi.softAP(cfg.apSsid, cfg.apPass);
-  Serial.printf("[AP] %s SSID:%s IP:%s\n", apOk ? "started" : "FAILED", cfg.apSsid, WiFi.softAPIP().toString().c_str());
+  WiFi.softAP(cfg.apSsid, cfg.apPass);
   if (strlen(cfg.wifiSsid) > 0) {
     WiFi.begin(cfg.wifiSsid, cfg.wifiPass);
     lastWifiRetryMs = millis();
     configTzTime(LOCAL_TZ, "pool.ntp.org", "time.nist.gov");
     setenv("TZ", LOCAL_TZ, 1); tzset();
     lastNtpSetupMs = millis();
-  } else {
-    Serial.println(F("[WiFi] No router configured; use local AP."));
   }
 }
 static void tickWiFi() {
@@ -2489,7 +2478,6 @@ static void tickWiFi() {
     wifiRestartAtMs = 0;
     WiFi.softAPdisconnect(true);
     WiFi.softAP(cfg.apSsid, cfg.apPass);
-    Serial.printf("[AP] restarted SSID:%s IP:%s\n", cfg.apSsid, WiFi.softAPIP().toString().c_str());
   }
   if (strlen(cfg.wifiSsid) && WiFi.status() != WL_CONNECTED && elapsedAtLeast(millis(), lastWifiRetryMs, 30000UL)) {
     lastWifiRetryMs = millis();
@@ -2534,28 +2522,9 @@ static void tickLCD() {
               " V:" + (valveTestRoute ? "TEST" : "MAIN");
   lcd.printRow(3, io);
 }
-// ------------------------------ Serial log ----------------------------------
-static void tickSerialTelemetry() {
-  if (!elapsedAtLeast(millis(), lastStatusLogMs, STATUS_LOG_MS)) return;
-  lastStatusLogMs = millis();
-  Serial.printf("[STAT] mode=%s state=%s ADS1=%d ADS2=%d pH=",
-                cfg.simMode ? "SIM" : "REAL", currentStateText().c_str(), sensors.ads1Ok, sensors.ads2Ok);
-  if (sensors.phValid) Serial.printf("%.2f", sensors.ph); else Serial.print("--");
-  Serial.print(" EC=");
-  if (sensors.ecValid) Serial.printf("%.2f/%.0fppm", sensors.ec, sensors.tdsPpm); else Serial.print("--");
-  Serial.print(" T="); if (sensors.tempValid) Serial.printf("%.1fC", sensors.tempC); else Serial.print("--");
-  Serial.print(" RH="); if (sensors.humidityValid) Serial.printf("%.0f%%", sensors.humidityPct); else Serial.print("--");
-  Serial.printf(" EStop=%d valveTest=%d\n", emergencyStopLatched, valveTestRoute);
-}
 // --------------------------------- Setup ------------------------------------
 void setup() {
-  Serial.begin(115200);
   delay(100);
-  Serial.println();
-  Serial.println(F("============================================"));
-  Serial.println(FW_VERSION);
-  Serial.println(F("SAFETY: simulation ON, dosing OFF, relays OFF"));
-  Serial.println(F("============================================"));
   configureAllRelaysOff();
 #if HYDRO_USE_PROBE_POWER_GATES
   digitalWrite(PIN_TDS_POWER_GATE, LOW); pinMode(PIN_TDS_POWER_GATE, OUTPUT); digitalWrite(PIN_TDS_POWER_GATE, LOW);
@@ -2571,7 +2540,6 @@ void setup() {
   } else if (preferences.getType("estop") != PT_U8 || preferences.getUChar("estop", 0) > 1) {
     emergencyStopLatched = true;
     emergencyStopPersisted = preferences.putBool("estop", true) == 1;
-    Serial.println(F("[SAFETY] Invalid persisted E-stop value; latching outputs OFF."));
   } else {
     emergencyStopLatched = preferences.getBool("estop", false);
     emergencyStopPersisted = true;
@@ -2581,26 +2549,23 @@ void setup() {
   String configReason;
   bool configReset = false;
   if (!configLoaded) {
-    Serial.println(F("[CONFIG] No valid saved JSON config; loading safe defaults."));
     loadDefaultConfig();
     configReset = true;
   } else if (!configValid(cfg, configReason)) {
-    Serial.printf("[CONFIG] Invalid saved config (%s); loading safe defaults.\n", configReason.c_str());
     loadDefaultConfig();
     configReset = true;
   }
   if (configReset) saveConfig();
+  if (!preferences.getBool("credV1", false)) {
+    copyText(cfg.apSsid, sizeof(cfg.apSsid), BOOT_AP_SSID);
+    copyText(cfg.apPass, sizeof(cfg.apPass), BOOT_AP_PASS);
+    copyText(cfg.adminUser, sizeof(cfg.adminUser), BOOT_ADMIN_USER);
+    copyText(cfg.adminPass, sizeof(cfg.adminPass), BOOT_ADMIN_PASS);
+    saveConfig();
+    preferences.putBool("credV1", true);
+  }
   setProbeGates(!cfg.simMode, !cfg.simMode);
   loadBatches();
-  Serial.printf("[SECURITY] AP SSID: %s\n", cfg.apSsid);
-  Serial.printf("[SECURITY] Admin user: %s\n", cfg.adminUser);
-  if (configReset) {
-    Serial.printf("[SECURITY] Initial AP password: %s\n", cfg.apPass);
-    Serial.printf("[SECURITY] Initial admin password: %s\n", cfg.adminPass);
-    Serial.println(F("[SECURITY] Save these credentials privately; they will not be printed again unless config is reset."));
-  } else {
-    Serial.println(F("[SECURITY] Saved passwords are not printed. Change credentials in the protected console if needed."));
-  }
   recoverI2CBusIfStuck();
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 100000);
   rtcDetected = i2cProbe(RTC_ADDR);
@@ -2625,7 +2590,6 @@ void setup() {
   sensors.fsOk = LittleFS.begin(!fsWasInitialized);
   if (sensors.fsOk) preferences.putBool("fsReady", true);
   if (sensors.fsOk && !LittleFS.exists("/voice")) LittleFS.mkdir("/voice");
-  Serial.printf("[HW] ADS1=%d ADS2=%d LCD=%d RTC=%d FS=%d\n", sensors.ads1Ok, sensors.ads2Ok, lcdDetected, rtcDetected, sensors.fsOk);
 #if HYDRO_ENABLE_MP3
   if (sensors.fsOk) {
     audioOutput = new AudioOutputI2S();
@@ -2667,6 +2631,5 @@ void loop() {
   tickReservoirPump();
   checkCropMilestones();
   tickLCD();
-  tickSerialTelemetry();
   delay(1);
 }
