@@ -31,6 +31,7 @@ jobs:
 
         # Install libraries
         arduino-cli lib install "ArduinoJson"
+        arduino-cli lib install "ESP8266Audio"
       
         # Compile firmware
         mv *.ino SmartHydro-Pro-S3.ino
