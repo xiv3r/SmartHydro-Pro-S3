@@ -33,7 +33,7 @@ jobs:
         arduino-cli lib install "ArduinoJson"
       
         # Compile firmware
-        cd ESP32-S3
+        cd SmartHydro-Pro-S3
         mv *.ino SmartHydro-Pro-S3.ino
         arduino-cli compile --fqbn esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB --output-dir firmware .
         
